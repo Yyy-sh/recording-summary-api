@@ -2,7 +2,7 @@
 
 录音转写与智能摘要 API：上传录音后异步完成 Mock 转写与 DeepSeek 摘要。
 
-> 当前进度：第 02 步。已完成最小 FastAPI 应用、`/healthz`（含数据库探测）、MySQL 两表模型、Alembic 初始迁移与 Docker Compose 骨架（db / migrate / api）。上传等业务接口尚未实现。
+> 当前进度：第 03 步。已完成最小 FastAPI 应用、`/healthz`（含数据库探测）、MySQL 两表与 Alembic 迁移、Docker Compose 骨架（db / migrate / api）、`POST /v1/recordings` 上传入队与统一错误格式。查询与处理接口尚未实现。
 
 ## 环境要求
 
@@ -23,6 +23,19 @@ curl.exe http://127.0.0.1:8000/healthz
 - Swagger：`http://127.0.0.1:8000/docs`
 - 如构建时报 `failed to dial gRPC ... x-docker-expose-session-sharedkey`，在命令前加 `COMPOSE_BAKE=false` 即可（本机已复现，见验收记录）。
 
+## 上传录音
+
+```powershell
+uv run python examples/make_sample.py          # 生成 examples/sample.wav（1 秒静音）
+curl.exe -i -F "file=@examples/sample.wav" http://127.0.0.1:8000/v1/recordings
+```
+
+- 成功返回 `202`：`{"recording_id","task_id","status":"pending"}`，录音文件写入 `api` 的 `uploads` 持久卷（容器内 `/data/recordings`），同一事务插入 recording 与 pending task。
+- 只校验最后一个后缀（忽略大小写）：`.wav .mp3 .m4a .aac`；不检查 MIME、采样率或能否解码。
+- 大小上限 `50 × 1024 × 1024 = 52,428,800` 字节，超过 1 字节即返回 413 并清理；按实际读取字节计数，不信任 multipart 的 Content-Length。FastAPI 解析 multipart 时可能先使用临时磁盘，分块上限只针对文件内容。
+- 错误统一为 `{"error":{"code","message","request_id"}}`，响应头带 `X-Request-ID`。
+- 当前无 Worker，任务会保持 `pending`。
+
 ## 测试（独立测试库）
 
 ```powershell
@@ -31,13 +44,13 @@ uv run pytest -q
 ```
 
 - 测试默认连接 `127.0.0.1:3307` 上的 `recordings_test`，可用 `TEST_DB_*` 环境变量覆盖；库名不以 `_test` 结尾会直接拒绝运行。
-- 测试会执行迁移升/降/升、唯一约束、CHECK 约束、级联删除与健康检查。
+- 测试覆盖迁移升/降/升、唯一与 CHECK 约束、级联删除、健康检查、上传成功、后缀/空文件/缺字段/路径片段、50 MiB 边界、写盘与数据库失败清理、统一错误格式。
 
 ## 本地开发（原生路径，备用）
 
 ```powershell
 uv sync --frozen
-# 需要本机 MySQL，并通过 DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASSWORD 指向自己的库
+# 需要本机 MySQL，并通过 DB_*、UPLOAD_DIR 指向自己的库与目录
 uv run alembic upgrade head
 uv run uvicorn app.main:app --port 8000
 ```

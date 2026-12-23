@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,6 +16,10 @@ class Settings(BaseSettings):
     db_name: str = "recordings"
     db_user: str = "recording"
     db_password: str = "recording"
+
+    upload_dir: str = "/data/recordings"
+    # 50 MiB = 50 * 1024 * 1024，README 中声明口径。
+    max_upload_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
 
 
 @lru_cache

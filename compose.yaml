@@ -40,7 +40,12 @@ services:
         condition: service_completed_successfully
     ports:
       - "127.0.0.1:8000:8000"
-    environment: *db-env
+    environment:
+      <<: *db-env
+      UPLOAD_DIR: /data/recordings
+      MAX_UPLOAD_BYTES: "52428800"
+    volumes:
+      - uploads:/data/recordings
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
       interval: 10s
@@ -68,3 +73,4 @@ services:
 
 volumes:
   mysql_data:
+  uploads:

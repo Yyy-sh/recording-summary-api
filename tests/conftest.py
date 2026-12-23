@@ -1,4 +1,6 @@
 import os
+import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,10 @@ os.environ["DB_PORT"] = os.getenv("TEST_DB_PORT", "3307")
 os.environ["DB_NAME"] = TEST_DB_NAME
 os.environ["DB_USER"] = os.getenv("TEST_DB_USER", "recording_test")
 os.environ["DB_PASSWORD"] = os.getenv("TEST_DB_PASSWORD", "recording_test")
+
+# 测试上传目录独立临时目录，不触碰真实录音卷。
+TEST_UPLOAD_DIR = Path(tempfile.mkdtemp(prefix="recording-test-uploads-"))
+os.environ["UPLOAD_DIR"] = str(TEST_UPLOAD_DIR)
 
 
 def alembic_config() -> Config:
@@ -48,3 +54,9 @@ def _clean_tables(_migrated_db):
     with engine.begin() as conn:
         conn.execute(text("DELETE FROM tasks"))
         conn.execute(text("DELETE FROM recordings"))
+    if TEST_UPLOAD_DIR.exists():
+        for child in TEST_UPLOAD_DIR.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()

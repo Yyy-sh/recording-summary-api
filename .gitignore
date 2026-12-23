@@ -5,4 +5,5 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 uploads/
+examples/sample.wav
 *.egg-info/
