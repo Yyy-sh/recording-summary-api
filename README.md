@@ -2,7 +2,7 @@
 
 录音转写与智能摘要 API：上传录音后异步完成 Mock 转写与 DeepSeek 摘要。
 
-> 当前进度：第 03 步。已完成最小 FastAPI 应用、`/healthz`（含数据库探测）、MySQL 两表与 Alembic 迁移、Docker Compose 骨架（db / migrate / api）、`POST /v1/recordings` 上传入队与统一错误格式。查询与处理接口尚未实现。
+> 当前进度：第 04 步。已完成最小 FastAPI 应用、`/healthz`（含数据库探测）、MySQL 两表与 Alembic 迁移、Docker Compose 骨架（db / migrate / api）、`POST /v1/recordings` 上传入队，以及任务状态、录音列表、录音详情三个查询接口。转写与摘要处理接口尚未实现。
 
 ## 环境要求
 
@@ -36,6 +36,18 @@ curl.exe -i -F "file=@examples/sample.wav" http://127.0.0.1:8000/v1/recordings
 - 错误统一为 `{"error":{"code","message","request_id"}}`，响应头带 `X-Request-ID`。
 - 当前无 Worker，任务会保持 `pending`。
 
+## 查询接口
+
+```powershell
+curl.exe http://127.0.0.1:8000/v1/recordings?page=1&page_size=20   # 列表：items/page/page_size/total，不含长文本
+curl.exe http://127.0.0.1:8000/v1/recordings/<recording_id>        # 详情：含 attempt/transcript/result/error
+curl.exe http://127.0.0.1:8000/v1/tasks/<task_id>                  # 任务状态：含 status/attempt/error/updated_at
+```
+
+- 列表按 `created_at DESC, id DESC` 稳定排序；`page >= 1`、`1 <= page_size <= 100`，越界页返回空数组且 `total` 不变。
+- 详情：完成前 `result=null`；`done` 时 `result={summary,key_points,todos}`；摘要失败时保留 `transcript` 并给出 `error={stage,code,message}`。
+- UUID 格式错误返回 400，格式正确但不存在返回 404；`failed` 任务查询本身仍返回 200。
+
 ## 测试（独立测试库）
 
 ```powershell
@@ -44,7 +56,7 @@ uv run pytest -q
 ```
 
 - 测试默认连接 `127.0.0.1:3307` 上的 `recordings_test`，可用 `TEST_DB_*` 环境变量覆盖；库名不以 `_test` 结尾会直接拒绝运行。
-- 测试覆盖迁移升/降/升、唯一与 CHECK 约束、级联删除、健康检查、上传成功、后缀/空文件/缺字段/路径片段、50 MiB 边界、写盘与数据库失败清理、统一错误格式。
+- 测试覆盖迁移升/降/升、唯一与 CHECK 约束、级联删除、健康检查、上传成功、后缀/空文件/缺字段/路径片段、50 MiB 边界、写盘与数据库失败清理、统一错误格式、任务状态/列表/详情三种查询的五种状态与分页边界。
 
 ## 本地开发（原生路径，备用）
 

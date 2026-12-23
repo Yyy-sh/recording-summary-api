@@ -157,7 +157,7 @@ def test_http_errors_use_unified_body_and_keep_headers():
     assert body["code"] == "NOT_FOUND"
     assert body["request_id"] == not_found.headers["X-Request-ID"]
 
-    method_not_allowed = client.get("/v1/recordings")
+    method_not_allowed = client.delete("/v1/recordings")
     assert method_not_allowed.status_code == 405
     assert method_not_allowed.json()["error"]["code"] == "METHOD_NOT_ALLOWED"
     assert "POST" in method_not_allowed.headers["allow"]

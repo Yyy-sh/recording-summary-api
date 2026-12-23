@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.recordings import router as recordings_router
+from app.api.tasks import router as tasks_router
 from app.config import get_settings
 from app.db import engine
 from app.errors import ApiError
@@ -80,6 +81,7 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     app.include_router(recordings_router)
+    app.include_router(tasks_router)
 
     return app
 
