@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,6 +20,17 @@ class Settings(BaseSettings):
     upload_dir: str = "/data/recordings"
     # 50 MiB = 50 * 1024 * 1024，README 中声明口径。
     max_upload_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
+
+    asr_min_seconds: float = Field(default=5.0, ge=0)
+    asr_max_seconds: float = Field(default=15.0, ge=0)
+    asr_failure_rate: float = Field(default=0.20, ge=0, le=1)
+    poll_seconds: float = Field(default=0.5, gt=0)
+
+    @model_validator(mode="after")
+    def _check_asr_range(self) -> "Settings":
+        if self.asr_min_seconds > self.asr_max_seconds:
+            raise ValueError("ASR_MIN_SECONDS 不能大于 ASR_MAX_SECONDS")
+        return self
 
 
 @lru_cache

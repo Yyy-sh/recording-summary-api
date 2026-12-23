@@ -27,3 +27,8 @@ def build_engine(settings: Settings | None = None):
 
 engine = build_engine()
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+# Worker 使用 READ COMMITTED：SKIP LOCKED 的锁定读不会留下间隙锁阻塞其他事务，
+# 也保证每条短事务读到其他事务已提交的最新任务状态。
+worker_engine = engine.execution_options(isolation_level="READ COMMITTED")
+WorkerSessionLocal = sessionmaker(bind=worker_engine, autoflush=False, expire_on_commit=False)

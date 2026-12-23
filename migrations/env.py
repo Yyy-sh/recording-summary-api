@@ -10,7 +10,8 @@ from app.db import Base, build_database_url
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers=False：进程内跑迁移（如测试）时不要禁掉应用日志器。
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
