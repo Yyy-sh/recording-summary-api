@@ -11,8 +11,9 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 # 先只装依赖，利用镜像层缓存；依赖版本由 uv.lock 锁定。
+# 包含开发依赖（pytest），供 Compose 的 tests 服务复用同一镜像运行回归测试。
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-install-project
 
 COPY . .
 

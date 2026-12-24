@@ -13,6 +13,7 @@ from app.api.tasks import router as tasks_router
 from app.config import get_settings
 from app.db import engine
 from app.errors import ApiError
+from app.logging_setup import configure_logging
 
 # 让 Alembic autogenerate 与导入 app.models 时能发现全部模型。
 from app import models  # noqa: F401
@@ -40,6 +41,8 @@ def _error_response(
 
 
 def create_app() -> FastAPI:
+    # API 进程同样输出单行 JSON 日志（retried/deleted 等事件）。
+    configure_logging()
     app = FastAPI(title=get_settings().app_name, version="0.1.0")
 
     @app.middleware("http")

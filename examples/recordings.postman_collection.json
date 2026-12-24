@@ -1,0 +1,236 @@
+{
+  "info": {
+    "_postman_id": "6b6c6f0e-4a1e-4f51-9a55-1a9f0d0c0a01",
+    "name": "recording-summary-api",
+    "description": "录音转写与智能摘要 API（6 个业务接口）。\n使用顺序：先运行「01 上传录音」（手动选择 examples/make_sample.py 生成的 sample.wav），会自动保存 recording_id 与 task_id 变量；随后可任意顺序运行查询/重试；「06 删除录音」放最后执行。retry 仅适用于 failed 任务：成功 202，非 failed 返回 409。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01 上传录音（保存 recording_id / task_id）",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('返回 202 且 status 为 pending', function () {",
+              "    pm.response.to.have.status(202);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.status).to.eql('pending');",
+              "    pm.expect(body.recording_id).to.be.a('string').and.not.empty;",
+              "    pm.expect(body.task_id).to.be.a('string').and.not.empty;",
+              "    pm.collectionVariables.set('recording_id', body.recording_id);",
+              "    pm.collectionVariables.set('task_id', body.task_id);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": "",
+              "description": "导入后手动选择本机生成的 examples/sample.wav（不写死绝对路径）"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/recordings",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "recordings"]
+        },
+        "description": "上传录音（multipart/form-data，字段名 file）。成功返回 202 与 recording_id、task_id、status=pending。"
+      }
+    },
+    {
+      "name": "02 查询任务状态",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('返回 200 且包含任务状态字段', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.task_id).to.eql(pm.collectionVariables.get('task_id'));",
+              "    pm.expect(body).to.have.property('status');",
+              "    pm.expect(body).to.have.property('attempt');",
+              "    pm.expect(body).to.have.property('updated_at');",
+              "    pm.expect(body).to.have.property('error');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/tasks/{{task_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "tasks", "{{task_id}}"]
+        },
+        "description": "轮询任务状态。failed 也返回 200，失败原因在 error={stage,code,message}。未找到返回 404。"
+      }
+    },
+    {
+      "name": "03 查询录音详情",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('返回 200 且包含详情字段', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.recording_id).to.eql(pm.collectionVariables.get('recording_id'));",
+              "    pm.expect(body).to.have.property('status');",
+              "    pm.expect(body).to.have.property('attempt');",
+              "    pm.expect(body).to.have.property('transcript');",
+              "    pm.expect(body).to.have.property('result');",
+              "    pm.expect(body).to.have.property('error');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/recordings/{{recording_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "recordings", "{{recording_id}}"]
+        },
+        "description": "录音详情：done 时 result={summary,key_points,todos}；摘要失败仍保留 transcript。未找到返回 404。"
+      }
+    },
+    {
+      "name": "04 手动重试任务（仅 failed 可用）",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('仅 failed 可重试：202 或 409', function () {",
+              "    pm.expect([202, 409]).to.include(pm.response.code);",
+              "});",
+              "if (pm.response.code === 202) {",
+              "    pm.test('重试成功返回 pending 与递增后的 attempt', function () {",
+              "        const body = pm.response.json();",
+              "        pm.expect(body.status).to.eql('pending');",
+              "        pm.expect(body.attempt).to.be.above(1);",
+              "        pm.expect(body.task_id).to.eql(pm.collectionVariables.get('task_id'));",
+              "    });",
+              "} else {",
+              "    pm.test('非 failed 任务返回 TASK_NOT_FAILED', function () {",
+              "        pm.expect(pm.response.json().error.code).to.eql('TASK_NOT_FAILED');",
+              "    });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/tasks/{{task_id}}/retry",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "tasks", "{{task_id}}", "retry"]
+        },
+        "description": "仅 failed 任务可重试：202 返回原 recording_id/task_id、status=pending、attempt+1；非 failed 或重复请求返回 409；缺失返回 404。"
+      }
+    },
+    {
+      "name": "05 录音列表（分页）",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('返回 200 且结构正确', function () {",
+              "    pm.response.to.have.status(200);",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.items).to.be.an('array');",
+              "    pm.expect(body.page).to.eql(1);",
+              "    pm.expect(body.page_size).to.eql(20);",
+              "    pm.expect(body.total).to.be.a('number');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/recordings?page=1&page_size=20",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "recordings"],
+          "query": [
+            {"key": "page", "value": "1"},
+            {"key": "page_size", "value": "20"}
+          ]
+        },
+        "description": "分页列表，不返回 transcript/result 等长文本。page>=1，page_size 1~100；越界页返回空数组。"
+      }
+    },
+    {
+      "name": "06 删除录音（放最后执行）",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('删除成功返回 204 且无响应体', function () {",
+              "    pm.response.to.have.status(204);",
+              "});",
+              "pm.collectionVariables.set('recording_id', '');",
+              "pm.collectionVariables.set('task_id', '');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "DELETE",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/recordings/{{recording_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "recordings", "{{recording_id}}"]
+        },
+        "description": "任意状态均可删除，文件与关联任务一并删除；重复删除返回 404。演示时放最后执行，删除后 recording_id/task_id 变量会清空。"
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8000",
+      "type": "string"
+    },
+    {
+      "key": "recording_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "task_id",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}

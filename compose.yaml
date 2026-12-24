@@ -89,6 +89,21 @@ services:
       timeout: 5s
       retries: 30
 
+  # 回归测试：独立测试库 + 独立临时上传目录，不注入 DeepSeek Key（全部使用 MockTransport）。
+  tests:
+    profiles: ["test"]
+    build: .
+    depends_on:
+      db-test:
+        condition: service_healthy
+    environment:
+      TEST_DB_HOST: db-test
+      TEST_DB_PORT: "3306"
+      TEST_DB_NAME: recordings_test
+      TEST_DB_USER: recording_test
+      TEST_DB_PASSWORD: recording_test
+    command: ["pytest", "-q"]
+
 volumes:
   mysql_data:
   uploads:

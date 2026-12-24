@@ -111,10 +111,16 @@ def make_failed_task(**kwargs):
 # ---------- 手动重试 ----------
 
 
-def test_retry_failed_resets_fields_and_keeps_task_id():
+def test_retry_failed_resets_fields_and_keeps_task_id(caplog):
     rec_id, task_id, _ = make_failed_task()
+    caplog.set_level(logging.INFO, logger="app.worker")
     resp = client.post(f"/v1/tasks/{task_id}/retry")
     assert resp.status_code == 202
+    retried = [r for r in caplog.records if r.getMessage() == "retried"]
+    assert len(retried) == 1
+    assert retried[0].task_id == task_id
+    assert retried[0].attempt == 2
+    assert retried[0].from_status == "failed" and retried[0].to_status == "pending"
     body = resp.json()
     assert body == {
         "recording_id": rec_id,
@@ -225,7 +231,7 @@ def test_concurrent_retry_only_one_succeeds():
 
 
 @pytest.mark.parametrize("status", ["pending", "transcribing", "summarizing", "done", "failed"])
-def test_delete_any_status_removes_rows_and_file(status):
+def test_delete_any_status_removes_rows_and_file(status, caplog):
     kwargs = {}
     if status in ("summarizing", "done", "failed"):
         kwargs["transcript"] = TRANSCRIPT
@@ -235,10 +241,13 @@ def test_delete_any_status_removes_rows_and_file(status):
         kwargs.update(failed_stage="transcribing", error_code="ASR_FAILED", error_message="x")
     rec_id, task_id, storage_key = make_record(status=status, **kwargs)
 
+    caplog.set_level(logging.INFO, logger="app.worker")
     resp = client.delete(f"/v1/recordings/{rec_id}")
     assert resp.status_code == 204
     assert resp.content == b""
     assert resp.headers["X-Request-ID"].startswith("req-")
+    deleted = [r for r in caplog.records if r.getMessage() == "deleted"]
+    assert len(deleted) == 1 and deleted[0].recording_id == rec_id
 
     assert not (TEST_UPLOAD_DIR / storage_key).exists()
     assert not (TEST_UPLOAD_DIR / ".trash" / storage_key).exists()

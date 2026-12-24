@@ -2,7 +2,7 @@
 
 录音转写与智能摘要 API：上传录音后异步完成 Mock 转写与 DeepSeek 摘要。
 
-> 当前进度：第 08 步。六个业务接口全部完成；Worker 已支持 3 个固定消费线程、启动前集中恢复中断任务与线程错误监督；摘要使用 DeepSeek 官方 API。第 09 步补齐自动化回归与 Postman 集合，第 10 步完成 README 与干净环境验收。
+> 当前进度：第 09 步。六个业务接口、3 线程 Worker、中断恢复、Mock ASR 与 DeepSeek 结构化摘要全部完成；已提供一条命令的容器回归测试（`docker compose --profile test run --rm --build tests`）与 Postman Collection v2.1 调试集合。第 10 步完成 README 与干净环境验收。
 
 ## 环境要求
 
@@ -110,13 +110,43 @@ curl.exe http://127.0.0.1:8000/v1/tasks/<task_id>                  # 任务状�
 
 ## 测试（独立测试库）
 
+### 一条命令（推荐，容器内回归）
+
+```powershell
+docker compose --profile test run --rm --build tests
+```
+
+- 自动启动 `db-test`（独立 `recordings_test` 库、独立用户、无持久卷），在独立临时上传目录运行全部测试。
+- 不向测试服务注入 `DEEPSEEK_API_KEY`；DeepSeek 响应全部由 `httpx.MockTransport` 注入，不发真实请求、不产生费用。
+- 结果：**124 passed**（第 09 步实测约 2.4 秒）。
+
+### 本地开发路径
+
 ```powershell
 docker compose --profile test up -d db-test
 uv run pytest -q
 ```
 
-- 测试默认连接 `127.0.0.1:3307` 上的 `recordings_test`，可用 `TEST_DB_*` 环境变量覆盖；库名不以 `_test` 结尾会直接拒绝运行。
-- 测试覆盖迁移升/降/升、唯一与 CHECK 约束、级联删除、健康检查、上传成功、后缀/空文件/缺字段/路径片段、50 MiB 边界、写盘与数据库失败清理、统一错误格式、任务状态/列表/详情三种查询的五种状态与分页边界、Mock ASR 时长与概率边界、`SKIP LOCKED` 并发领取、阶段屏障推进、失败与过期结果丢弃，以及 DeepSeek 请求构造、HTTP/网络错误码映射、响应内容与字段校验、日志不含密钥/转写、手动重试（并发 202/409、字段重置、再次处理）、删除（各状态、文件缺失、暂存/清理/提交失败、处理中删除后旧结果丢弃）、启动恢复（两阶段中断、代次递增、全生命周期日志、API 重启不入队）、三线程并发（3 处理 / 2 排队、无重复领取）与线程错误监督。
+- 本地测试默认连接 `127.0.0.1:3307` 上的 `recordings_test`，可用 `TEST_DB_*` 环境变量覆盖；库名不以 `_test` 结尾会直接拒绝运行。
+
+### 测试覆盖
+
+- 测试覆盖迁移升/降/升、唯一与 CHECK 约束、级联删除、健康检查、上传成功、后缀/空文件/缺字段/路径片段、50 MiB 边界、写盘与数据库失败清理、统一错误格式、任务状态/列表/详情三种查询的五种状态与分页边界、Mock ASR 时长与概率边界、`SKIP LOCKED` 并发领取、阶段屏障推进、失败与过期结果丢弃。
+- DeepSeek 请求构造、HTTP/网络错误码映射、响应内容与字段校验、日志不含密钥/转写。
+- 手动重试（并发 202/409、字段重置、再次处理）、删除（各状态、文件缺失、暂存/清理/提交失败、处理中删除后旧结果丢弃）。
+- 启动恢复（两阶段中断、代次递增、全生命周期日志、API 重启不入队）、三线程并发（3 处理 / 2 排队、无重复领取）与线程错误监督。
+
+## Postman 调试集合
+
+- 文件：[examples/recordings.postman_collection.json](examples/recordings.postman_collection.json)（Collection v2.1）。
+- 集合变量：`base_url` 默认 `http://127.0.0.1:8000`；`recording_id`、`task_id` 初始为空，上传成功后自动保存。
+- 使用步骤：
+  1. Postman → Import → 选择该 JSON 文件。
+  2. `uv run python examples/make_sample.py` 生成 `examples/sample.wav`。
+  3. 打开「01 上传录音」，在 form-data 的 `file` 字段手动选择 `sample.wav`（集合不写死本机绝对路径）。
+  4. 依次运行：01 上传 → 02 任务状态轮询 → 03 详情 → 04 重试（仅 `failed` 可重试：202 成功 / 409 非 failed）→ 05 列表 → 06 删除（放最后；204 后清空变量）。
+- 六个请求均可独立使用（手工填写 `recording_id` / `task_id` 变量即可）。
+- 无图形客户端时可用 Newman 运行：集合结构已校验；用临时副本把上传文件指向 `examples/sample.wav` 后 `npx newman run`，6 个请求、7 个断言全部通过。
 
 ## 本地开发（原生路径，备用）
 
