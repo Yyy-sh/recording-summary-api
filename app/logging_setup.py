@@ -17,6 +17,7 @@ _LOG_FIELDS = (
     "model",
     "http_status",
     "recovered",
+    "key_configured",
 )
 
 

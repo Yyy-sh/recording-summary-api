@@ -2,7 +2,7 @@
 
 录音转写与智能摘要 API：上传录音后异步完成 Mock 转写与 DeepSeek 摘要。
 
-> 当前进度：第 05 步。已完成最小 FastAPI 应用、`/healthz`（含数据库探测）、MySQL 两表与 Alembic 迁移、Docker Compose 骨架（db / migrate / api）、上传入队、三个查询接口，以及任务领取（`FOR UPDATE SKIP LOCKED`）、Mock ASR 转写与状态推进逻辑。正式 Worker 进程与 DeepSeek 摘要在第 06 步接入。
+> 当前进度：第 06 步。已完成最小 FastAPI 应用、`/healthz`（含数据库探测）、MySQL 两表与 Alembic 迁移、Docker Compose（db / migrate / api / worker）、上传入队、三个查询接口、任务领取与 Mock ASR 转写，以及 Worker 通过 DeepSeek 官方 API 生成并校验结构化摘要，上传→详情端到端可用。重试、删除与重启恢复在后续步骤实现。
 
 ## 环境要求
 
@@ -12,13 +12,14 @@
 ## 一键启动（Compose）
 
 ```powershell
-Copy-Item .env.example .env   # 已有 .env 则跳过；数据库默认值仅用于本地演示
-docker compose up -d --build db migrate api
+Copy-Item .env.example .env   # 已有 .env 则跳过；在 .env 中自行填写 DEEPSEEK_API_KEY
+docker compose up -d --build
 docker compose ps -a
 curl.exe http://127.0.0.1:8000/healthz
 ```
 
-- `migrate` 是一次性容器，成功退出码为 0；`api` 等它成功后启动。
+- `migrate` 是一次性容器，成功退出码为 0；`api` 与 `worker` 等它成功后启动。
+- 真实摘要需要联网；`DEEPSEEK_API_KEY` 仅注入 `worker` 容器，`.env` 已被 git 与 Docker 忽略，禁止提交。
 - 健康检查：`curl.exe http://127.0.0.1:8000/healthz` → `{"status":"ok"}`；数据库不可达时返回 503。
 - Swagger：`http://127.0.0.1:8000/docs`
 - 如构建时报 `failed to dial gRPC ... x-docker-expose-session-sharedkey`，在命令前加 `COMPOSE_BAKE=false` 即可（本机已复现，见验收记录）。
@@ -34,9 +35,20 @@ curl.exe -i -F "file=@examples/sample.wav" http://127.0.0.1:8000/v1/recordings
 - 只校验最后一个后缀（忽略大小写）：`.wav .mp3 .m4a .aac`；不检查 MIME、采样率或能否解码。
 - 大小上限 `50 × 1024 × 1024 = 52,428,800` 字节，超过 1 字节即返回 413 并清理；按实际读取字节计数，不信任 multipart 的 Content-Length。FastAPI 解析 multipart 时可能先使用临时磁盘，分块上限只针对文件内容。
 - 错误统一为 `{"error":{"code","message","request_id"}}`，响应头带 `X-Request-ID`。
-- 当前 Compose 尚未启动 Worker（第 06 步接入真实摘要后加入），上传后任务会保持 `pending`。
+- Compose 启动后 Worker 会自动领取 `pending` 任务并完成转写与摘要。
 
-## 任务处理逻辑（第 05 步）
+## 摘要（DeepSeek 官方云端 API）
+
+- Worker 通过 HTTPX 调用 `POST https://api.deepseek.com/chat/completions`，Bearer 使用 `DEEPSEEK_API_KEY`；仅外发提示词、生成参数与转写文本，不发送原始录音、文件名或用户标识。
+- 模型：默认 `DEEPSEEK_MODEL=deepseek-flash`，可显式改为 `deepseek-v4-pro`（官方 `/models` 可用 ID 为 `deepseek-flash`、`deepseek-v4-pro`；不会自动切换模型）。
+- 请求：`thinking: {"type": "disabled"}`、`stream: false`、`response_format: {"type": "json_object"}`、`max_tokens: 1024`；系统提示词要求仅返回 json 对象，含 `summary / key_points / todos` 示例。
+- 响应校验：先检查 HTTP 状态 → `choices` 非空 → `finish_reason == "stop"` → `content` 为非空白字符串 → `SummaryResult` 严格校验（三字段必填、禁止多余字段、去空白后非空、`key_points/todos` 允许空数组）；校验通过才写入 `done`。
+- 失败保留 `transcript`，任务写 `failed/failed_stage=summarizing/error_code/error_message`；未配置 Key 时不发请求直接失败 `LLM_NOT_CONFIGURED`。错误码：`LLM_AUTH_FAILED`(401)、`LLM_INSUFFICIENT_BALANCE`(402)、`LLM_RATE_LIMITED`(429)、`LLM_BAD_REQUEST`(400/422)、`LLM_TIMEOUT`(超时/408/504)、`LLM_UNAVAILABLE`(断连/5xx/其他非 2xx)、`LLM_TRUNCATED`(`finish_reason=length`)、`LLM_INVALID_OUTPUT`(结构异常/空白/坏 JSON/字段错误)。
+- 超时：连接 5 秒、读取 120 秒，写入 10 秒、连接池等待 5 秒；关闭隐式重试。
+- 日志只记录模型 ID、HTTP 状态、耗时、错误码等诊断字段，不记录 Authorization、原始请求/响应体、转写文本或摘要内容。
+- 真实调用计费：离线测试全部使用 `httpx.MockTransport`，不会发起真实请求，也不需要 Key；真实 API 验收需显式配置 Key 后手动执行。
+
+## 任务处理逻辑
 
 - 领取：每个消费循环用短事务执行 `SELECT ... WHERE status='pending' ORDER BY queued_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`，同一事务改为 `transcribing` 后提交，再执行耗时工作；Worker 连接使用 `READ COMMITTED`。
 - 状态推进全部是条件更新：`WHERE id=? AND attempt=? AND status=预期状态`；影响 0 行说明任务已被删除或重置，立即丢弃结果、不进入下一阶段。
@@ -65,7 +77,7 @@ uv run pytest -q
 ```
 
 - 测试默认连接 `127.0.0.1:3307` 上的 `recordings_test`，可用 `TEST_DB_*` 环境变量覆盖；库名不以 `_test` 结尾会直接拒绝运行。
-- 测试覆盖迁移升/降/升、唯一与 CHECK 约束、级联删除、健康检查、上传成功、后缀/空文件/缺字段/路径片段、50 MiB 边界、写盘与数据库失败清理、统一错误格式、任务状态/列表/详情三种查询的五种状态与分页边界、Mock ASR 时长与概率边界、`SKIP LOCKED` 并发领取、阶段屏障推进、失败与过期结果丢弃。
+- 测试覆盖迁移升/降/升、唯一与 CHECK 约束、级联删除、健康检查、上传成功、后缀/空文件/缺字段/路径片段、50 MiB 边界、写盘与数据库失败清理、统一错误格式、任务状态/列表/详情三种查询的五种状态与分页边界、Mock ASR 时长与概率边界、`SKIP LOCKED` 并发领取、阶段屏障推进、失败与过期结果丢弃，以及 DeepSeek 请求构造、HTTP/网络错误码映射、响应内容与字段校验、日志不含密钥/转写。
 
 ## 本地开发（原生路径，备用）
 

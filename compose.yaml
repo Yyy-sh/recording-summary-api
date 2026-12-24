@@ -53,6 +53,23 @@ services:
       retries: 5
     restart: unless-stopped
 
+  worker:
+    build: .
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *db-env
+      ASR_MIN_SECONDS: ${ASR_MIN_SECONDS:-5}
+      ASR_MAX_SECONDS: ${ASR_MAX_SECONDS:-15}
+      ASR_FAILURE_RATE: ${ASR_FAILURE_RATE:-0.20}
+      POLL_SECONDS: ${POLL_SECONDS:-0.5}
+      # 仅 worker 接收 DeepSeek 配置；不向 api/db/migrate/db-test 注入。
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+    command: ["python", "-m", "app.worker"]
+    restart: on-failure
+
   # 独立测试库，仅 profile test 启动；不挂持久卷，测试数据不污染开发库。
   db-test:
     profiles: ["test"]

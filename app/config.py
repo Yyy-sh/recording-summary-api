@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,6 +25,13 @@ class Settings(BaseSettings):
     asr_max_seconds: float = Field(default=15.0, ge=0)
     asr_failure_rate: float = Field(default=0.20, ge=0, le=1)
     poll_seconds: float = Field(default=0.5, gt=0)
+
+    deepseek_api_key: SecretStr = SecretStr("")
+    deepseek_model: str = "deepseek-flash"
+    llm_connect_timeout: float = Field(default=5.0, gt=0)
+    llm_read_timeout: float = Field(default=120.0, gt=0)
+    llm_write_timeout: float = Field(default=10.0, gt=0)
+    llm_pool_timeout: float = Field(default=5.0, gt=0)
 
     @model_validator(mode="after")
     def _check_asr_range(self) -> "Settings":
