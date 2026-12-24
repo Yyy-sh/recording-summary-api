@@ -34,6 +34,13 @@ class TaskStatusResponse(BaseModel):
     error: TaskError | None
 
 
+class RetryResponse(BaseModel):
+    recording_id: str
+    task_id: str
+    status: str = "pending"
+    attempt: int
+
+
 class RecordingListItem(BaseModel):
     recording_id: str
     original_name: str

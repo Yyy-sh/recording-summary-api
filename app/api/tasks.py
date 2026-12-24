@@ -5,13 +5,26 @@ from fastapi import APIRouter
 from app.db import SessionLocal
 from app.errors import ApiError
 from app.models import Task
-from app.schemas import ErrorResponse, TaskError, TaskStatusResponse, iso_utc
+from app.schemas import (
+    ErrorResponse,
+    RetryResponse,
+    TaskError,
+    TaskStatusResponse,
+    iso_utc,
+)
+from app.services.jobs import retry_failed_task
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
 
 _RESPONSES = {
     400: {"model": ErrorResponse, "description": "任务 ID 不是合法 UUID"},
     404: {"model": ErrorResponse, "description": "任务不存在"},
+}
+
+_RETRY_RESPONSES = {
+    **_RESPONSES,
+    409: {"model": ErrorResponse, "description": "仅失败任务可重试"},
+    503: {"model": ErrorResponse, "description": "数据库不可用"},
 }
 
 
@@ -45,3 +58,9 @@ def get_task_status(task_id: uuid.UUID) -> TaskStatusResponse:
             raise ApiError(404, "TASK_NOT_FOUND", "任务不存在")
         # failed 也是正常查询结果，返回 200 并附带 error 详情。
         return _status_response(task)
+
+
+@router.post("/{task_id}/retry", status_code=202, response_model=RetryResponse, responses=_RETRY_RESPONSES)
+def retry_task(task_id: uuid.UUID) -> RetryResponse:
+    result = retry_failed_task(str(task_id))
+    return RetryResponse(**result)

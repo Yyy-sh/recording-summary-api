@@ -2,7 +2,7 @@
 
 录音转写与智能摘要 API：上传录音后异步完成 Mock 转写与 DeepSeek 摘要。
 
-> 当前进度：第 06 步。已完成最小 FastAPI 应用、`/healthz`（含数据库探测）、MySQL 两表与 Alembic 迁移、Docker Compose（db / migrate / api / worker）、上传入队、三个查询接口、任务领取与 Mock ASR 转写，以及 Worker 通过 DeepSeek 官方 API 生成并校验结构化摘要，上传→详情端到端可用。重试、删除与重启恢复在后续步骤实现。
+> 当前进度：第 07 步。六个业务接口全部完成：上传、任务状态、列表、详情、手动重试、删除；Worker 已完成 Mock ASR 转写与 DeepSeek 结构化摘要。三线程并发与重启恢复在后续步骤实现。
 
 ## 环境要求
 
@@ -69,6 +69,36 @@ curl.exe http://127.0.0.1:8000/v1/tasks/<task_id>                  # 任务状�
 - 详情：完成前 `result=null`；`done` 时 `result={summary,key_points,todos}`；摘要失败时保留 `transcript` 并给出 `error={stage,code,message}`。
 - UUID 格式错误返回 400，格式正确但不存在返回 404；`failed` 任务查询本身仍返回 200。
 
+## 手动重试（`POST /v1/tasks/{task_id}/retry`）
+
+- 仅 `failed` 任务可重试：成功返回 `202` + 原 `recording_id`/`task_id`/`status=pending`/递增后的 `attempt`；缺失 404 `TASK_NOT_FOUND`；非 failed 或重复请求 409 `TASK_NOT_FAILED`。
+- 事务内先 `SELECT ... FOR UPDATE` 锁住任务行再校验并条件更新：`status=pending`、`attempt+1`、`queued_at` 更新，清空 `transcript/summary_result/failed_stage/error_code/error_message/finished_at`。
+- 两个并发重试只有一个能重置该轮失败（202），另一个看到非 failed 返回 409；同一失败轮次只递增一次 `attempt`。若新一轮再次失败，可再次重试。
+- 重试复用原 `task_id`，成功后仍用原 `task_id` 查询状态。
+
+## 删除（`DELETE /v1/recordings/{recording_id}`）
+
+- 任意状态均可删除；成功 `204` 无响应体，录音文件与关联任务一并删除；重复删除或不存在返回 404。
+- 顺序：事务内 `FOR UPDATE` 锁住录音行 → 把正式文件改名到同卷暂存区 `.trash/`（保留原文件名）→ 删除 recording（外键级联删除 task）并提交 → 删除暂存文件 → 返回 204。
+  - 文件本就不存在：记 `delete_file_missing` 警告，继续清理数据库。
+  - 文件暂存失败：回滚并返回 500 `STORAGE_ERROR`，数据不改动。
+  - 数据库确认回滚：把暂存文件还原到正式路径并返回 503。
+  - 数据库删除已提交但暂存文件清理失败：返回 500 `STORAGE_ERROR`，消息注明数据库记录已删除、需人工清理残留。
+  - 提交结果未知：用新会话按录音 ID 复查；仍未确认时返回 503 并保留暂存文件。
+- Worker 的所有写回都是条件 UPDATE（`attempt` + 预期状态），任务被删除后旧结果影响 0 行即丢弃，不会重建任务。
+- 文件系统与 MySQL 无法共享事务，异常断电可能留下 `.tmp-*` 临时文件、孤立正式文件或 `.trash` 暂存文件。
+
+### 停写后的对账步骤（人工）
+
+1. 停止 `api` 与 `worker`，确认不再有请求写入上传卷。
+2. 列出上传卷与数据库：`ls /data/recordings`、`ls /data/recordings/.trash` 与 `SELECT id, storage_key FROM recordings;`。
+3. 对 `.trash/<storage_key>`：
+   - 数据库中仍有该 `storage_key` 记录且正式路径缺文件 → 移回 `/data/recordings/<storage_key>` 恢复；
+   - 数据库已无该记录 → 删除暂存文件。
+4. 对正式路径中的文件：数据库无对应记录且非当前处理中的上传，确认无引用后删除（孤立文件）。
+5. 对 `.tmp-*` 临时文件：确认没有正在进行的上传后删除。
+6. 核对完成后重新启动服务。
+
 ## 测试（独立测试库）
 
 ```powershell
@@ -77,7 +107,7 @@ uv run pytest -q
 ```
 
 - 测试默认连接 `127.0.0.1:3307` 上的 `recordings_test`，可用 `TEST_DB_*` 环境变量覆盖；库名不以 `_test` 结尾会直接拒绝运行。
-- 测试覆盖迁移升/降/升、唯一与 CHECK 约束、级联删除、健康检查、上传成功、后缀/空文件/缺字段/路径片段、50 MiB 边界、写盘与数据库失败清理、统一错误格式、任务状态/列表/详情三种查询的五种状态与分页边界、Mock ASR 时长与概率边界、`SKIP LOCKED` 并发领取、阶段屏障推进、失败与过期结果丢弃，以及 DeepSeek 请求构造、HTTP/网络错误码映射、响应内容与字段校验、日志不含密钥/转写。
+- 测试覆盖迁移升/降/升、唯一与 CHECK 约束、级联删除、健康检查、上传成功、后缀/空文件/缺字段/路径片段、50 MiB 边界、写盘与数据库失败清理、统一错误格式、任务状态/列表/详情三种查询的五种状态与分页边界、Mock ASR 时长与概率边界、`SKIP LOCKED` 并发领取、阶段屏障推进、失败与过期结果丢弃，以及 DeepSeek 请求构造、HTTP/网络错误码映射、响应内容与字段校验、日志不含密钥/转写、手动重试（并发 202/409、字段重置、再次处理）、删除（各状态、文件缺失、暂存/清理/提交失败、处理中删除后旧结果丢弃）。
 
 ## 本地开发（原生路径，备用）
 

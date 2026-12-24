@@ -1,7 +1,7 @@
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, File, Query, UploadFile
+from fastapi import APIRouter, File, Query, Response, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -10,6 +10,7 @@ from app.config import get_settings
 from app.db import SessionLocal
 from app.errors import ApiError
 from app.models import Recording, Task, new_uuid, utcnow
+from app.services.jobs import delete_recording_data
 from app.schemas import (
     ErrorResponse,
     RecordingDetailResponse,
@@ -33,6 +34,12 @@ _UPLOAD_RESPONSES = {
 _READ_RESPONSES = {
     400: {"model": ErrorResponse, "description": "ID 或分页参数不合法"},
     404: {"model": ErrorResponse, "description": "录音不存在"},
+}
+
+_DELETE_RESPONSES = {
+    **_READ_RESPONSES,
+    500: {"model": ErrorResponse, "description": "文件暂存或残留清理失败"},
+    503: {"model": ErrorResponse, "description": "数据库不可用"},
 }
 
 
@@ -159,3 +166,9 @@ def get_recording_detail(recording_id: uuid.UUID) -> RecordingDetailResponse:
             result=result,
             error=build_task_error(task),
         )
+
+
+@router.delete("/{recording_id}", status_code=204, responses=_DELETE_RESPONSES)
+def delete_recording(recording_id: uuid.UUID) -> Response:
+    delete_recording_data(str(recording_id))
+    return Response(status_code=204)

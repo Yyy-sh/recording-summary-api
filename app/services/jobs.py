@@ -2,13 +2,20 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.db import WorkerSessionLocal
-from app.errors import StageError
-from app.models import Task, utcnow
+from app.config import get_settings
+from app.db import SessionLocal, WorkerSessionLocal
+from app.errors import ApiError, StageError
+from app.models import Recording, Task, utcnow
+from app.services.storage import (
+    remove_staged_file,
+    restore_staged_file,
+    stage_file_for_delete,
+)
 
 logger = logging.getLogger("app.worker")
 
@@ -282,3 +289,162 @@ def process_next_job(
 
     mark_done(job, summary_result, session_factory)
     return True
+
+
+def retry_failed_task(
+    task_id: str, session_factory: Callable = SessionLocal
+) -> dict:
+    """手动重试：事务内 FOR UPDATE 锁住任务行，仅 failed 可重置为 pending 并递增 attempt。
+
+    并发到达的两个重试请求只有一个能重置本轮失败，另一个会看到非 failed 状态返回 409。
+    """
+    try:
+        with session_factory() as session:
+            task = session.execute(
+                select(Task).where(Task.id == task_id).with_for_update()
+            ).scalar_one_or_none()
+            if task is None:
+                raise ApiError(404, "TASK_NOT_FOUND", "任务不存在")
+            if task.status != "failed":
+                raise ApiError(409, "TASK_NOT_FAILED", "仅失败任务可重试")
+
+            old_attempt = task.attempt
+            recording_id = task.recording_id
+            new_attempt = old_attempt + 1
+            now = utcnow()
+            result = session.execute(
+                update(Task)
+                .where(
+                    Task.id == task_id,
+                    Task.status == "failed",
+                    Task.attempt == old_attempt,
+                )
+                .values(
+                    status="pending",
+                    attempt=new_attempt,
+                    queued_at=now,
+                    updated_at=now,
+                    transcript=None,
+                    summary_result=None,
+                    failed_stage=None,
+                    error_code=None,
+                    error_message=None,
+                    finished_at=None,
+                )
+            )
+            if result.rowcount != 1:
+                session.rollback()
+                raise ApiError(409, "TASK_NOT_FAILED", "仅失败任务可重试")
+            session.commit()
+    except ApiError:
+        raise
+    except SQLAlchemyError as exc:
+        raise ApiError(503, "DATABASE_UNAVAILABLE", "数据库暂不可用，请稍后重试") from exc
+
+    logger.info(
+        "retried",
+        extra={
+            "task_id": task_id,
+            "recording_id": recording_id,
+            "attempt": new_attempt,
+            "from_status": "failed",
+            "to_status": "pending",
+        },
+    )
+    return {
+        "recording_id": recording_id,
+        "task_id": task_id,
+        "status": "pending",
+        "attempt": new_attempt,
+    }
+
+
+def _recording_exists(recording_id: str) -> bool | None:
+    """用新会话复查录音是否仍在；None 表示数据库仍不可用，无法确认。"""
+    try:
+        with SessionLocal() as check:
+            return check.get(Recording, recording_id) is not None
+    except Exception:
+        return None
+
+
+def delete_recording_data(
+    recording_id: str, session_factory: Callable = SessionLocal
+) -> None:
+    """删除录音：先把文件挪到同卷暂存区，再删数据库（外键级联任务），最后清理暂存文件。
+
+    文件系统与 MySQL 无法共享事务，分三步保证异常时尽量可恢复：
+    - 数据库确认回滚：把暂存文件还原回正式路径；
+    - 数据库删除已提交但暂存文件删不掉：返回 500 并说明数据库删除已提交，残留需人工清理；
+    - 提交结果未知且无法复查：保留暂存文件，交由对账流程处理。
+    """
+    settings = get_settings()
+    upload_dir = Path(settings.upload_dir)
+
+    staged = False
+    final_path: Path | None = None
+    trash_path: Path | None = None
+
+    with session_factory() as session:
+        recording = session.execute(
+            select(Recording).where(Recording.id == recording_id).with_for_update()
+        ).scalar_one_or_none()
+        if recording is None:
+            raise ApiError(404, "RECORDING_NOT_FOUND", "录音不存在")
+
+        storage_key = recording.storage_key
+        try:
+            staged, final_path, trash_path = stage_file_for_delete(upload_dir, storage_key)
+        except OSError as exc:
+            session.rollback()
+            logger.error(
+                "delete_stage_failed",
+                extra={"recording_id": recording_id, "error_code": "STORAGE_ERROR"},
+            )
+            raise ApiError(500, "STORAGE_ERROR", "文件删除失败，请稍后重试") from exc
+
+        if not staged:
+            logger.warning("delete_file_missing", extra={"recording_id": recording_id})
+
+        session.delete(recording)
+        try:
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            still_exists = _recording_exists(recording_id)
+            if still_exists is True:
+                # 记录仍在：删除没有提交成功，把暂存文件放回原处保持数据一致。
+                if staged:
+                    try:
+                        restore_staged_file(final_path, trash_path)
+                    except OSError:
+                        logger.error(
+                            "delete_restore_failed",
+                            extra={"recording_id": recording_id, "error_code": "STORAGE_ERROR"},
+                        )
+                raise ApiError(503, "DATABASE_UNAVAILABLE", "数据库暂不可用，请稍后重试") from exc
+            if still_exists is None:
+                logger.error(
+                    "delete_commit_unknown",
+                    extra={"recording_id": recording_id, "error_code": "DATABASE_UNAVAILABLE"},
+                )
+                raise ApiError(
+                    503, "DATABASE_UNAVAILABLE", "数据库暂不可用，删除结果未知，请稍后重试"
+                ) from exc
+            # still_exists is False：记录已不在，说明提交其实已成功，继续清理暂存文件。
+
+    if staged:
+        try:
+            remove_staged_file(trash_path)
+        except OSError as exc:
+            logger.error(
+                "delete_cleanup_failed",
+                extra={"recording_id": recording_id, "error_code": "STORAGE_ERROR"},
+            )
+            raise ApiError(
+                500,
+                "STORAGE_ERROR",
+                "数据库记录已删除，但残留文件清理失败，请联系管理员处理",
+            ) from exc
+
+    logger.info("deleted", extra={"recording_id": recording_id})

@@ -10,6 +10,7 @@ from app.errors import ApiError
 ALLOWED_EXTENSIONS = {".wav", ".mp3", ".m4a", ".aac"}
 CHUNK_SIZE = 1024 * 1024  # 1 MiB
 MAX_NAME_CHARS = 255
+TRASH_DIRNAME = ".trash"
 
 
 @dataclass(frozen=True)
@@ -84,3 +85,27 @@ def delete_stored_file(upload_dir: Path, name: str) -> None:
         target.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def stage_file_for_delete(upload_dir: Path, storage_key: str) -> tuple[bool, Path, Path]:
+    """把正式文件改名到同卷 .trash 暂存区（保留原文件名，可原样还原）。
+
+    返回 (是否已暂存, 正式路径, 暂存路径)。文件本就不存在时返回 False，不视为错误。
+    """
+    final_path = upload_dir / storage_key
+    trash_path = upload_dir / TRASH_DIRNAME / storage_key
+    if not final_path.exists():
+        return False, final_path, trash_path
+    trash_path.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(final_path, trash_path)
+    return True, final_path, trash_path
+
+
+def restore_staged_file(final_path: Path, trash_path: Path) -> None:
+    """数据库确认回滚时，把暂存文件改回正式路径。"""
+    os.replace(trash_path, final_path)
+
+
+def remove_staged_file(trash_path: Path) -> None:
+    """数据库删除提交后，真正删除暂存文件。"""
+    trash_path.unlink(missing_ok=True)
