@@ -18,6 +18,7 @@ _LOG_FIELDS = (
     "http_status",
     "recovered",
     "key_configured",
+    "concurrency",
 )
 
 

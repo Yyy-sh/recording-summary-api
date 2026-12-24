@@ -64,6 +64,7 @@ services:
       ASR_MAX_SECONDS: ${ASR_MAX_SECONDS:-15}
       ASR_FAILURE_RATE: ${ASR_FAILURE_RATE:-0.20}
       POLL_SECONDS: ${POLL_SECONDS:-0.5}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-3}
       # 仅 worker 接收 DeepSeek 配置；不向 api/db/migrate/db-test 注入。
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}

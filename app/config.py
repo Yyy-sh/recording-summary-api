@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     asr_max_seconds: float = Field(default=15.0, ge=0)
     asr_failure_rate: float = Field(default=0.20, ge=0, le=1)
     poll_seconds: float = Field(default=0.5, gt=0)
+    # 单 Worker 固定并发消费线程数，上限 3。
+    worker_concurrency: int = Field(default=3, ge=1, le=3)
 
     deepseek_api_key: SecretStr = SecretStr("")
     deepseek_model: str = "deepseek-flash"

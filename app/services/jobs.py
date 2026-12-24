@@ -448,3 +448,60 @@ def delete_recording_data(
             ) from exc
 
     logger.info("deleted", extra={"recording_id": recording_id})
+
+
+def recover_interrupted_jobs(session_factory: Callable = WorkerSessionLocal) -> int:
+    """Worker 启动时、启动消费线程前集中恢复遗留的 transcribing/summarizing 任务。
+
+    部署约束是恰好一个 Worker 进程：这里把所有"处理中"任务视为上一次进程中断遗留，
+    重置为 pending、attempt+1、按重试规则清空旧结果并刷新 queued_at。
+    pending/done/failed 不动。返回恢复条数。
+    """
+    now = utcnow()
+    recovered_rows = []
+    with session_factory() as session:
+        rows = session.execute(
+            select(Task.id, Task.recording_id, Task.attempt, Task.status)
+            .where(Task.status.in_(("transcribing", "summarizing")))
+            .order_by(Task.queued_at, Task.id)
+            .with_for_update()
+        ).all()
+        if rows:
+            ids = [row[0] for row in rows]
+            session.execute(
+                update(Task)
+                .where(Task.id.in_(ids))
+                .values(
+                    status="pending",
+                    attempt=Task.attempt + 1,
+                    queued_at=now,
+                    updated_at=now,
+                    transcript=None,
+                    summary_result=None,
+                    failed_stage=None,
+                    error_code=None,
+                    error_message=None,
+                    finished_at=None,
+                )
+            )
+            session.commit()
+            recovered_rows = [
+                (task_id, recording_id, old_attempt, old_status)
+                for task_id, recording_id, old_attempt, old_status in rows
+            ]
+        else:
+            session.rollback()
+
+    for task_id, recording_id, old_attempt, old_status in recovered_rows:
+        logger.info(
+            "recovered",
+            extra={
+                "task_id": task_id,
+                "recording_id": recording_id,
+                "attempt": old_attempt + 1,
+                "from_status": old_status,
+                "to_status": "pending",
+                "recovered": True,
+            },
+        )
+    return len(recovered_rows)
